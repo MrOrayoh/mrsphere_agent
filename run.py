@@ -34,18 +34,46 @@ while True:
 
         print("Received Command:", command)
 
-        # Step 181: If a command is found, execute it and send the terminal output back to the server
+        # Step 181: If a command is found, execute it and send the result back to the server
         if command:
+
             print("Executing command...")
+
             output = execute_command(command)
-            
-            requests.post(
-                f"{SERVER}/terminal/output",
-                json={
-                    "id": command_id,
-                    "output": output
-                }
-            )
+
+            if isinstance(output, dict) and output.get("success"):
+
+                requests.post(
+
+                    f"{SERVER}/terminal/file-output",
+
+                    json={
+
+                        "id": command_id,
+
+                        "filename": output["filename"],
+
+                        "data": output["data"]
+
+                    }
+
+                )
+
+            else:
+
+                requests.post(
+
+                    f"{SERVER}/terminal/output",
+
+                    json={
+
+                        "id": command_id,
+
+                        "output": str(output)
+
+                    }
+
+                )
 
     except Exception as e:
         print(e)
