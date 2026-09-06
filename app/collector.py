@@ -2,27 +2,110 @@ import socket
 import platform
 import uuid
 import psutil
+import datetime
+from app.security import get_quarantine_status
+from app.geolocation import get_device_location
+from app.activity_tracker import get_device_activity
 
 
 def collect_system_information():
+    """
+    Gathers comprehensive endpoint telemetry for EDR monitoring, physical geolocation tracking,
+    and live user/system activity surveillance.
+    """
+    try:
+        hostname = socket.gethostname()
+        try:
+            ip_address = socket.gethostbyname(hostname)
+        except Exception:
+            ip_address = "127.0.0.1"
 
-    return {
+        # Memory telemetry
+        vmem = psutil.virtual_memory()
+        # Disk telemetry
+        disk_root = "C:\\" if platform.system() == "Windows" else "/"
+        try:
+            disk = psutil.disk_usage(disk_root)
+            disk_percent = disk.percent
+        except Exception:
+            disk_percent = 0.0
 
-        "device_id": str(uuid.getnode()),
+        # Boot time & uptime
+        boot_timestamp = psutil.boot_time()
+        uptime_seconds = int(datetime.datetime.utcnow().timestamp() - boot_timestamp)
 
-        "hostname": socket.gethostname(),
+        # Process & Network count
+        try:
+            process_count = len(psutil.pids())
+        except Exception:
+            process_count = 0
 
-        "ip_address": socket.gethostbyname(
-            socket.gethostname()
-        ),
+        try:
+            connection_count = len(psutil.net_connections(kind="inet"))
+        except Exception:
+            connection_count = 0
 
-        "operating_system": platform.system(),
+        # MAC address extraction
+        mac_addr = ':'.join(['{:02x}'.format((uuid.getnode() >> ele) & 0xff) for ele in range(0, 48, 8)][::-1])
 
-        "os_version": platform.release(),
+        # Physical location telemetry
+        location = get_device_location()
 
-        "cpu_usage": psutil.cpu_percent(interval=1),
+        # Live user / application activity telemetry
+        activity = get_device_activity()
 
-        "memory_usage": psutil.virtual_memory().percent,
+        return {
+            "device_id": str(uuid.getnode()),
+            "mac_address": mac_addr,
+            "hostname": hostname,
+            "ip_address": ip_address,
+            "operating_system": platform.system(),
+            "os_version": platform.release(),
+            "os_build": platform.version(),
+            "architecture": platform.machine(),
+            "cpu_usage": round(psutil.cpu_percent(interval=0.3), 1),
+            "cpu_cores": psutil.cpu_count(logical=True),
+            "memory_usage": round(vmem.percent, 1),
+            "memory_total_gb": round(vmem.total / (1024 ** 3), 2),
+            "memory_used_gb": round(vmem.used / (1024 ** 3), 2),
+            "disk_usage": round(disk_percent, 1),
+            "uptime_seconds": uptime_seconds,
+            "boot_time": boot_timestamp,
+            "process_count": process_count,
+            "connection_count": connection_count,
+            "is_isolated": get_quarantine_status(),
+            "agent_version": "2.5.0-EDR-PRO",
+            "last_seen": datetime.datetime.utcnow().isoformat() + "Z",
+            
+            # Geolocation telemetry
+            "location": location,
+            "latitude": location.get("latitude"),
+            "longitude": location.get("longitude"),
+            "city": location.get("city"),
+            "region": location.get("region"),
+            "country": location.get("country"),
+            "public_ip": location.get("public_ip"),
+            "isp": location.get("isp"),
+            "wifi_ssid": location.get("wifi", {}).get("ssid"),
+            "wifi_bssid": location.get("wifi", {}).get("bssid"),
+            "wifi_signal": location.get("wifi", {}).get("signal"),
 
-        "disk_usage": psutil.disk_usage("/").percent
-    }
+            # Live User Activity telemetry
+            "activity": activity,
+            "active_window_title": activity.get("active_window_title"),
+            "active_app_name": activity.get("active_app_name"),
+            "user_state": activity.get("user_state"),
+            "idle_seconds": activity.get("idle_seconds"),
+            "logged_in_user": activity.get("logged_in_user"),
+            "activity_summary": activity.get("summary")
+        }
+    except Exception as e:
+        return {
+            "hostname": "UNKNOWN",
+            "ip_address": "127.0.0.1",
+            "operating_system": platform.system(),
+            "cpu_usage": 0,
+            "memory_usage": 0,
+            "disk_usage": 0,
+            "error": str(e)
+        }

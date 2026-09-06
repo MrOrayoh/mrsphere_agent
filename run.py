@@ -1,81 +1,117 @@
+import json
 import time
 import requests
 
-from app.system_info import get_system_info
+from app.collector import collect_system_information
 from app.command_handler import execute_command
+from app.config import SERVER, HEARTBEAT_INTERVAL
 
-SERVER = "http://127.0.0.1:8000"
 
-while True:
+def run_agent_loop():
+    print("=" * 50)
+    print("  MrSphere EDR Sentinel Agent v2.5.0 Initiated")
+    print(f"  Target Server: {SERVER}")
+    print("=" * 50)
 
-    try:
+    while True:
+        try:
+            # 1. Collect and dispatch high-fidelity telemetry heartbeat
+            info = collect_system_information()
+            ip_addr = info.get("ip_address", "127.0.0.1")
 
-        info = get_system_info()
-
-        response = requests.post(
-            f"{SERVER}/agent/heartbeat",
-            json=info
-        )
-
-        print(response.status_code)
-        print(response.json())
-
-        # Poll the backend for commands with debugging
-        response = requests.get(
-            f"{SERVER}/commands/poll/{info['ip_address']}"
-        )
-
-        print("Poll Response:", response.json())
-
-        # Step 181: Extract the poll response dictionary, command ID, and actual command string
-        poll = response.json()
-        command_id = poll.get("id")
-        command = poll.get("command")
-
-        print("Received Command:", command)
-
-        # Step 181: If a command is found, execute it and send the result back to the server
-        if command:
-
-            print("Executing command...")
-
-            output = execute_command(command)
-
-            if isinstance(output, dict) and output.get("success"):
-
-                requests.post(
-
-                    f"{SERVER}/terminal/file-output",
-
-                    json={
-
-                        "id": command_id,
-
-                        "filename": output["filename"],
-
-                        "data": output["data"]
-
-                    }
-
+            try:
+                hb_res = requests.post(
+                    f"{SERVER}/agent/heartbeat",
+                    json=info,
+                    timeout=5
                 )
+                print(f"[HEARTBEAT] Sent status to server (HTTP {hb_res.status_code})")
+            except Exception as e:
+                print(f"[HEARTBEAT] Connection failed: {e}")
 
-            else:
-
-                requests.post(
-
-                    f"{SERVER}/terminal/output",
-
-                    json={
-
-                        "id": command_id,
-
-                        "output": str(output)
-
-                    }
-
+            # 2. Poll server for pending operator commands
+            try:
+                poll_res = requests.get(
+                    f"{SERVER}/commands/poll/{ip_addr}",
+                    timeout=5
                 )
+                poll_data = poll_res.json()
+                command_id = poll_data.get("id")
+                command = poll_data.get("command")
 
-    except Exception as e:
-        print(e)
+                if command:
+                    print(f"\n[COMMAND QUEUE] Received Task ID #{command_id}: '{command}'")
+                    output = execute_command(command)
 
-    time.sleep(5)
+                    # 3. Route output according to result type
+                    if isinstance(output, dict) and output.get("type") == "download" and output.get("success"):
+                        # Send base64 file download to terminal file handler
+                        requests.post(
+                            f"{SERVER}/terminal/file-output",
+                            json={
+                                "id": command_id,
+                                "filename": output.get("filename", "file.bin"),
+                                "data": output.get("data", "")
+                            },
+                            timeout=15
+                        )
+                        print(f"[COMMAND DONE] File '{output.get('filename')}' uploaded to Sentinel.")
+
+                    elif isinstance(output, dict) and output.get("type") == "file_listing":
+                        # Send to file explorer results
+                        requests.post(
+                            f"{SERVER}/files/result",
+                            json={
+                                "ip_address": ip_addr,
+                                "path": output.get("path", ""),
+                                "items": output.get("items", [])
+                            },
+                            timeout=10
+                        )
+                        # Also complete terminal command record
+                        requests.post(
+                            f"{SERVER}/terminal/output",
+                            json={
+                                "id": command_id,
+                                "output": f"Indexed {len(output.get('items', []))} items in '{output.get('path')}'."
+                            },
+                            timeout=10
+                        )
+                        print(f"[COMMAND DONE] Directory listing for '{output.get('path')}' saved.")
+
+                    elif isinstance(output, dict) and output.get("type") in ["processes", "connections", "listeners"]:
+                        # Formatted telemetry table
+                        requests.post(
+                            f"{SERVER}/terminal/output",
+                            json={
+                                "id": command_id,
+                                "output": json.dumps(output, indent=2)
+                            },
+                            timeout=10
+                        )
+                        print(f"[COMMAND DONE] EDR telemetry dispatched ({output.get('type')}).")
+
+                    else:
+                        # Standard string output
+                        output_str = json.dumps(output) if isinstance(output, dict) else str(output)
+                        requests.post(
+                            f"{SERVER}/terminal/output",
+                            json={
+                                "id": command_id,
+                                "output": output_str
+                            },
+                            timeout=10
+                        )
+                        print("[COMMAND DONE] Terminal output returned to Sentinel.")
+
+            except Exception as e:
+                print(f"[POLL ERROR]: {e}")
+
+        except Exception as e:
+            print(f"[MAIN LOOP EXCEPTION]: {e}")
+
+        time.sleep(HEARTBEAT_INTERVAL)
+
+
+if __name__ == "__main__":
+    run_agent_loop()
