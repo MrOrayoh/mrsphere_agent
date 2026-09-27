@@ -1,0 +1,5 @@
+# Local agent credentials
+.env
+.venv/
+__pycache__/
+*.py[cod]

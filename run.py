@@ -4,13 +4,17 @@ import requests
 
 from app.collector import collect_system_information
 from app.command_handler import execute_command
-from app.config import SERVER, HEARTBEAT_INTERVAL
+from app.config import SERVER, TOKEN, HEARTBEAT_INTERVAL
+
+AGENT_HEADERS = {"X-Agent-Token": TOKEN} if TOKEN else {}
 
 
 def run_agent_loop():
     print("=" * 50)
     print("  MrSphere EDR Sentinel Agent v2.5.0 Initiated")
     print(f"  Target Server: {SERVER}")
+    if not TOKEN:
+        print("  ERROR: MRS_AGENT_TOKEN is not configured; Sentinel will reject this agent.")
     print("=" * 50)
 
     while True:
@@ -23,9 +27,13 @@ def run_agent_loop():
                 hb_res = requests.post(
                     f"{SERVER}/agent/heartbeat",
                     json=info,
+                    headers=AGENT_HEADERS,
                     timeout=5
                 )
-                print(f"[HEARTBEAT] Sent status to server (HTTP {hb_res.status_code})")
+                if hb_res.ok:
+                    print(f"[HEARTBEAT] Accepted by Sentinel (HTTP {hb_res.status_code})")
+                else:
+                    print(f"[HEARTBEAT] Rejected by Sentinel (HTTP {hb_res.status_code}): {hb_res.text[:240]}")
             except Exception as e:
                 print(f"[HEARTBEAT] Connection failed: {e}")
 
@@ -33,8 +41,10 @@ def run_agent_loop():
             try:
                 poll_res = requests.get(
                     f"{SERVER}/commands/poll/{ip_addr}",
+                    headers=AGENT_HEADERS,
                     timeout=5
                 )
+                poll_res.raise_for_status()
                 poll_data = poll_res.json()
                 command_id = poll_data.get("id")
                 command = poll_data.get("command")
@@ -48,6 +58,7 @@ def run_agent_loop():
                         # Send base64 file download to terminal file handler
                         requests.post(
                             f"{SERVER}/terminal/file-output",
+                            headers=AGENT_HEADERS,
                             json={
                                 "id": command_id,
                                 "filename": output.get("filename", "file.bin"),
@@ -61,6 +72,7 @@ def run_agent_loop():
                         # Send to file explorer results
                         requests.post(
                             f"{SERVER}/files/result",
+                            headers=AGENT_HEADERS,
                             json={
                                 "ip_address": ip_addr,
                                 "path": output.get("path", ""),
@@ -71,6 +83,7 @@ def run_agent_loop():
                         # Also complete terminal command record
                         requests.post(
                             f"{SERVER}/terminal/output",
+                            headers=AGENT_HEADERS,
                             json={
                                 "id": command_id,
                                 "output": f"Indexed {len(output.get('items', []))} items in '{output.get('path')}'."
@@ -83,6 +96,7 @@ def run_agent_loop():
                         # Formatted telemetry table
                         requests.post(
                             f"{SERVER}/terminal/output",
+                            headers=AGENT_HEADERS,
                             json={
                                 "id": command_id,
                                 "output": json.dumps(output, indent=2)
@@ -96,6 +110,7 @@ def run_agent_loop():
                         output_str = json.dumps(output) if isinstance(output, dict) else str(output)
                         requests.post(
                             f"{SERVER}/terminal/output",
+                            headers=AGENT_HEADERS,
                             json={
                                 "id": command_id,
                                 "output": output_str
