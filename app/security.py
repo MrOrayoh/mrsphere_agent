@@ -2,7 +2,10 @@ import os
 import sys
 import subprocess
 import hashlib
+import ipaddress
 import psutil
+import socket
+from urllib.parse import urlparse
 
 # Global tracking for host quarantine state
 IS_ISOLATED = False
@@ -114,7 +117,7 @@ def terminate_process(pid_or_name):
         return {"success": False, "error": f"Process termination failed: {str(e)}"}
 
 
-def isolate_host_network(sentinel_server_ip="127.0.0.1"):
+def isolate_host_network(sentinel_server=None):
     """
     Emergency EDR Host Quarantine:
     Blocks outbound and inbound network traffic using the host firewall,
@@ -123,23 +126,27 @@ def isolate_host_network(sentinel_server_ip="127.0.0.1"):
     """
     global IS_ISOLATED
     try:
+        sentinel_server = sentinel_server or os.getenv("MRS_SERVER_URL", "http://127.0.0.1:8000")
+        host = urlparse(sentinel_server).hostname or sentinel_server
+        sentinel_server_ip = str(ipaddress.ip_address(socket.gethostbyname(host)))
         if sys.platform == "win32":
             # 1. Enable Windows Defender Firewall
             subprocess.run(["netsh", "advfirewall", "set", "allprofiles", "state", "on"], capture_output=True)
 
             # 2. Allow communication with Sentinel server
-            rule_allow = (
-                f'netsh advfirewall firewall add rule name="MrSphere_Sentinel_Allow" '
-                f'dir=out action=allow remoteip={sentinel_server_ip}'
+            subprocess.run(
+                ["netsh", "advfirewall", "firewall", "add", "rule",
+                 "name=MrSphere_Sentinel_Allow", "dir=out", "action=allow",
+                 f"remoteip={sentinel_server_ip}"],
+                check=True, capture_output=True, text=True, timeout=10,
             )
-            subprocess.run(rule_allow, shell=True, capture_output=True)
 
             # 3. Block all other outbound traffic
-            rule_block = (
-                'netsh advfirewall firewall add rule name="MrSphere_Host_Isolation" '
-                'dir=out action=block'
+            subprocess.run(
+                ["netsh", "advfirewall", "firewall", "add", "rule",
+                 "name=MrSphere_Host_Isolation", "dir=out", "action=block"],
+                check=True, capture_output=True, text=True, timeout=10,
             )
-            subprocess.run(rule_block, shell=True, capture_output=True)
 
             IS_ISOLATED = True
             return {
@@ -149,8 +156,8 @@ def isolate_host_network(sentinel_server_ip="127.0.0.1"):
             }
         else:
             # Linux iptables fallback
-            subprocess.run(f"iptables -A OUTPUT -d {sentinel_server_ip} -j ACCEPT", shell=True, capture_output=True)
-            subprocess.run("iptables -A OUTPUT -j DROP", shell=True, capture_output=True)
+            subprocess.run(["iptables", "-A", "OUTPUT", "-d", sentinel_server_ip, "-j", "ACCEPT"], check=True, capture_output=True, timeout=10)
+            subprocess.run(["iptables", "-A", "OUTPUT", "-j", "DROP"], check=True, capture_output=True, timeout=10)
             IS_ISOLATED = True
             return {
                 "success": True,
@@ -168,8 +175,8 @@ def unisolate_host_network():
     global IS_ISOLATED
     try:
         if sys.platform == "win32":
-            subprocess.run('netsh advfirewall firewall delete rule name="MrSphere_Host_Isolation"', shell=True, capture_output=True)
-            subprocess.run('netsh advfirewall firewall delete rule name="MrSphere_Sentinel_Allow"', shell=True, capture_output=True)
+            subprocess.run(["netsh", "advfirewall", "firewall", "delete", "rule", "name=MrSphere_Host_Isolation"], capture_output=True, timeout=10)
+            subprocess.run(["netsh", "advfirewall", "firewall", "delete", "rule", "name=MrSphere_Sentinel_Allow"], capture_output=True, timeout=10)
             IS_ISOLATED = False
             return {
                 "success": True,
@@ -177,7 +184,7 @@ def unisolate_host_network():
                 "message": "[EDR RESTORATION] Host network isolation rules cleared. Normal connectivity restored."
             }
         else:
-            subprocess.run("iptables -D OUTPUT -j DROP", shell=True, capture_output=True)
+            subprocess.run(["iptables", "-D", "OUTPUT", "-j", "DROP"], capture_output=True, timeout=10)
             IS_ISOLATED = False
             return {
                 "success": True,

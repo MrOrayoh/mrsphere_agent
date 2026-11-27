@@ -73,6 +73,8 @@ def execute_command(command_payload):
 
     if not command or command.lower() == "none":
         return {"success": False, "error": "No valid command provided."}
+    if len(command) > 1024:
+        return {"success": False, "error": "Command exceeds the maximum supported length."}
 
     # --- EDR Defense & Quarantine Commands ---
     if command in ["isolate", "quarantine"]:
@@ -136,17 +138,21 @@ def execute_command(command_payload):
             result = ctypes.windll.user32.LockWorkStation()
             if result != 0:
                 return "Workstation locked successfully."
-            os.system("rundll32.exe user32.dll,LockWorkStation")
+            subprocess.run(
+                ["rundll32.exe", "user32.dll,LockWorkStation"],
+                check=True,
+                timeout=10,
+            )
             return "Lock command dispatched via fallback execution."
         except Exception as e:
             return f"Failed to lock workstation: {str(e)}"
 
     elif command == "restart":
-        os.system("shutdown /r /t 0")
+        subprocess.run(["shutdown", "/r", "/t", "0"], check=True, timeout=10)
         return "Restart command executed."
 
     elif command == "shutdown":
-        os.system("shutdown /s /t 0")
+        subprocess.run(["shutdown", "/s", "/t", "0"], check=True, timeout=10)
         return "Shutdown command executed."
 
     # --- Remote File System Operations ---
@@ -196,21 +202,18 @@ def execute_command(command_payload):
         return "Error: Invalid rename command format. Expected: rename|old_path|new_path"
 
     # --- System Diagnostics Shortcuts ---
-    elif command == "whoami":
-        return subprocess.getoutput("whoami")
-
-    elif command in ["ipconfig", "ifconfig"]:
-        return subprocess.getoutput("ipconfig /all")
-
-    elif command in ["ps", "tasklist"]:
-        return subprocess.getoutput("tasklist")
-
-    # --- Shell Execution Fallback ---
-    else:
+    elif command in ["whoami", "ipconfig", "ifconfig", "ps", "tasklist"]:
+        diagnostic_commands = {
+            "whoami": ["whoami"],
+            "ipconfig": ["ipconfig", "/all"],
+            "ifconfig": ["ipconfig", "/all"],
+            "ps": ["tasklist"],
+            "tasklist": ["tasklist"],
+        }
         try:
             result = subprocess.run(
-                command,
-                shell=True,
+                diagnostic_commands[command],
+                shell=False,
                 capture_output=True,
                 text=True,
                 timeout=20
@@ -228,3 +231,9 @@ def execute_command(command_payload):
             return "Execution timed out after 20 seconds."
         except Exception as e:
             return f"Execution error: {str(e)}"
+
+    # Never interpret an unknown server command as an operating-system shell command.
+    return {
+        "success": False,
+        "error": "Unsupported command. Arbitrary shell execution is disabled.",
+    }

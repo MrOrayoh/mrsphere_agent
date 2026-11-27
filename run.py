@@ -4,17 +4,48 @@ import requests
 
 from app.collector import collect_system_information
 from app.command_handler import execute_command
-from app.config import SERVER, TOKEN, HEARTBEAT_INTERVAL
+from app import config
 
-AGENT_HEADERS = {"X-Agent-Token": TOKEN} if TOKEN else {}
+SERVER = config.SERVER
+HEARTBEAT_INTERVAL = config.HEARTBEAT_INTERVAL
+AGENT_HEADERS = config.agent_headers()
+
+
+def enroll_agent(device_info):
+    if not config.ENROLLMENT_KEY:
+        print("[ENROLLMENT ERROR] Configure MRS_AGENT_ENROLLMENT_KEY on Sentinel and this agent.")
+        return False
+    try:
+        response = requests.post(
+            f"{SERVER}/agent/enroll",
+            json=device_info,
+            headers={"X-Agent-Enrollment-Key": config.ENROLLMENT_KEY},
+            timeout=10,
+        )
+        response.raise_for_status()
+        credentials = response.json().get("data") or {}
+        agent_id = credentials.get("agent_id")
+        agent_token = credentials.get("agent_token")
+        if not agent_id or not agent_token:
+            raise ValueError("Sentinel returned an incomplete enrollment response.")
+        config.save_agent_credentials(str(agent_id), str(agent_token))
+        print(f"[ENROLLMENT] Agent {agent_id} enrolled with its own device credential.")
+        return True
+    except Exception as error:
+        print(f"[ENROLLMENT ERROR] {error}")
+        return False
 
 
 def run_agent_loop():
     print("=" * 50)
     print("  MrSphere EDR Sentinel Agent v2.5.0 Initiated")
     print(f"  Target Server: {SERVER}")
-    if not TOKEN:
-        print("  ERROR: MRS_AGENT_TOKEN is not configured; Sentinel will reject this agent.")
+    if config.TOKEN:
+        print(f"  Agent ID: {config.AGENT_ID}")
+    elif config.ENROLLMENT_KEY:
+        print("  Enrollment required; Sentinel will issue a unique device credential.")
+    else:
+        print("  ERROR: MRS_AGENT_ENROLLMENT_KEY is not configured.")
     print("=" * 50)
 
     while True:
@@ -22,6 +53,12 @@ def run_agent_loop():
             # 1. Collect and dispatch high-fidelity telemetry heartbeat
             info = collect_system_information()
             ip_addr = info.get("ip_address", "127.0.0.1")
+
+            if not config.TOKEN:
+                if not enroll_agent(info):
+                    time.sleep(HEARTBEAT_INTERVAL)
+                    continue
+                AGENT_HEADERS.update(config.agent_headers())
 
             try:
                 hb_res = requests.post(

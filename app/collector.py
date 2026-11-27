@@ -3,6 +3,7 @@ import platform
 import uuid
 import psutil
 import datetime
+import os
 from app.security import get_quarantine_status
 from app.geolocation import get_device_location
 from app.activity_tracker import get_device_activity
@@ -48,11 +49,15 @@ def collect_system_information():
         # MAC address extraction
         mac_addr = ':'.join(['{:02x}'.format((uuid.getnode() >> ele) & 0xff) for ele in range(0, 48, 8)][::-1])
 
-        # Physical location telemetry
-        location = get_device_location()
-
-        # Live user / application activity telemetry
-        activity = get_device_activity()
+        # Sensitive location and user activity telemetry are opt-in.
+        collect_location = os.getenv("MRS_COLLECT_GEOLOCATION", "false").strip().lower() in {"1", "true", "yes"}
+        collect_activity = os.getenv("MRS_COLLECT_USER_ACTIVITY", "false").strip().lower() in {"1", "true", "yes"}
+        location = get_device_location() if collect_location else {
+            "latitude": None, "longitude": None, "city": None, "region": None,
+            "country": None, "country_code": None, "public_ip": None,
+            "isp": None, "wifi": {},
+        }
+        activity = get_device_activity() if collect_activity else {}
 
         return {
             "device_id": str(uuid.getnode()),
